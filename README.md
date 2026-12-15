@@ -89,3 +89,11 @@ Environment variables:
 ## Tests
 
 `npm test` runs 18 tests covering: CRC-32 against zlib's reference implementation, ZIP signatures, XML escaping, CRUD round-trips, validation failures, budget over-spend math, the Excel endpoint, demo reset, security headers, and path traversal.
+
+## How this was built
+
+I chose the idea, wrote the requirements and decided what shipped.
+An AI assistant wrote a large part of the code with me, including most of the first drafts.
+I reviewed every file, ran the app and the tests, and fixed what broke.
+When something did not match what I wanted, I changed it or had it redone.
+The limits above are things I ran into while testing, not guesses.
