@@ -22,6 +22,8 @@ const MIME = {
 };
 
 // ---- tiny per-IP rate limiter for mutations ----
+// Rate limiting per address. Each entry is a counter and the time it resets, which is
+// enough for a small app and needs no dependency.
 const buckets = new Map(); // ip -> {count, reset}
 function rateLimited(ip) {
   const now = Date.now();
