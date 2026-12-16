@@ -160,13 +160,21 @@ function exportWorkbook(month) {
   ]);
 }
 
+// The JSON API reads and writes the same data as the admin page, so it needs the same
+// session. Only the routes that sign in and out, and the health probe, are open.
+const OPEN_ROUTES = new Set(['/api/admin/state', '/api/admin/login', '/api/admin/logout', '/api/health']);
+
 async function handleApi(req, res, url, ip) {
   const p = url.pathname;
   const method = req.method;
 
+  if (!OPEN_ROUTES.has(p) && !admin.check(req)) return send(res, 401, { error: 'Please sign in.' });
+
   if (method !== 'GET' && rateLimited(ip)) {
     return send(res, 429, { error: 'Too many requests, slow down.' });
   }
+
+  if (p === '/api/health' && method === 'GET') return send(res, 200, { ok: true });
 
   // GET /api/bootstrap
   if (p === '/api/bootstrap' && method === 'GET') {
@@ -312,8 +320,8 @@ async function handleApi(req, res, url, ip) {
   if (p === '/api/admin/login' && method === 'POST') {
     if (admin.loginLimited(ip)) return send(res, 429, { error: 'Too many attempts, try again in a few minutes.' });
     const body = await readBody(req);
-    const result = admin.login(String(body.password || ''));
-    if (result.error) return send(res, 401, { error: result.error });
+    const result = admin.login(String(body.password || ''), { setupToken: String(body.setup_token || ''), ip });
+    if (result.error) return send(res, result.status || 401, { error: result.error });
     return send(res, 200, { token: result.token });
   }
 
@@ -399,7 +407,10 @@ function serveStatic(req, res, url) {
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
-  const ip = (req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+  // The proxy in front of the app appends the caller's address to x-forwarded-for, so the
+  // last entry is the one it saw. Anything typed in front of it is ignored.
+  const fwd = String(req.headers['x-forwarded-for'] || '').split(',').map((x) => x.trim()).filter(Boolean);
+  const ip = fwd.length ? fwd[fwd.length - 1] : (req.socket.remoteAddress || '');
   try {
     if (url.pathname.startsWith('/api/')) return await handleApi(req, res, url, ip);
     if (req.method !== 'GET') return send(res, 405, 'method not allowed');

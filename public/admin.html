@@ -25,6 +25,7 @@
     <h1>SpendWise Admin</h1>
     <p class="muted" id="loginHint">Enter the admin password.</p>
     <form id="loginForm">
+      <input id="setupToken" type="password" placeholder="Setup token (ADMIN_SETUP_TOKEN)" autocomplete="off" hidden>
       <input id="pw" type="password" placeholder="Admin password" autocomplete="current-password" required minlength="4">
       <button class="btn primary" type="submit">Log in</button>
       <span class="muted" id="loginError" style="color:var(--expense)"></span>
@@ -89,7 +90,8 @@ async function showLogin() {
   $('#loginView').hidden = false;
   $('#loginHint').textContent = state.passwordSet
     ? 'Enter the admin password.'
-    : 'First visit: the password you enter now becomes the admin password. Choose something only you know.';
+    : 'First visit: from this machine the password you enter now becomes the admin password. On a deployment, set ADMIN_SETUP_TOKEN and enter it here too.';
+  if (!state.passwordSet) $('#setupToken').hidden = false;
 }
 
 async function showPanel() {
@@ -121,7 +123,7 @@ $('#loginForm').addEventListener('submit', async e => {
   e.preventDefault();
   $('#loginError').textContent = '';
   try {
-    const data = await api('/api/admin/login', { method: 'POST', body: { password: $('#pw').value } });
+    const data = await api('/api/admin/login', { method: 'POST', body: { password: $('#pw').value, setup_token: $('#setupToken').value } });
     token = data.token;
     localStorage.setItem('sw-admin-token', token);
     $('#pw').value = '';

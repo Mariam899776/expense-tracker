@@ -11,16 +11,56 @@ const state = {
 };
 
 const $ = sel => document.querySelector(sel);
+
+// The JSON API needs the same session as the admin page, so every call carries the token.
+const TOKEN_KEY = 'sw-admin-token';
+const token = () => localStorage.getItem(TOKEN_KEY) || '';
+
 const api = async (path, opts) => {
+  const headers = { Authorization: 'Bearer ' + token() };
+  if (opts && opts.body) headers['Content-Type'] = 'application/json';
   const res = await fetch(path, opts ? {
     method: opts.method || 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: opts.body ? JSON.stringify(opts.body) : undefined,
-  } : undefined);
+  } : { headers });
+  if (res.status === 401) { showLogin(); throw new Error('Please sign in.'); }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
   return data;
 };
+
+// A sign-in card over the page. On a fresh database it creates the first password, from
+// this machine or with the deployment's ADMIN_SETUP_TOKEN.
+async function showLogin() {
+  if ($('#loginCard')) return;
+  let st = { passwordSet: true };
+  try { st = await fetch('/api/admin/state').then(r => r.json()); } catch {}
+  const card = document.createElement('form');
+  card.id = 'loginCard';
+  card.className = 'dialog-card';
+  card.style.cssText = 'position:fixed;inset:0;margin:auto;z-index:50;max-width:380px;height:fit-content;padding:24px;display:grid;gap:10px';
+  card.innerHTML = `<h2 style="margin:0">${st.passwordSet ? 'Sign in' : 'Create the admin password'}</h2>
+    <p style="margin:0;color:var(--muted)">${st.passwordSet ? 'The tracker is private. Enter the admin password.' : 'First run: this becomes the password for the app and the admin page.'}</p>
+    ${st.passwordSet ? '' : '<input id="loginSetupToken" type="password" placeholder="Setup token (ADMIN_SETUP_TOKEN)" autocomplete="off">'}
+    <input id="loginPassword" type="password" placeholder="Password" autocomplete="current-password" required>
+    <p id="loginErr" class="err" style="margin:0;color:#b91c1c"></p>
+    <button class="btn primary" type="submit">${st.passwordSet ? 'Sign in' : 'Create password'}</button>`;
+  card.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const body = { password: $('#loginPassword').value };
+    const st2 = $('#loginSetupToken');
+    if (st2) body.setup_token = st2.value;
+    const res = await fetch('/api/admin/login', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) { $('#loginErr').textContent = data.error || 'Could not sign in.'; return; }
+    localStorage.setItem(TOKEN_KEY, data.token);
+    location.reload();
+  });
+  document.body.appendChild(card);
+}
 
 const CURRENCY_SYMBOLS = { EGP: 'EGP ', USD: '$', EUR: '€', SAR: 'SAR ' };
 const fmt = cents => {
@@ -56,6 +96,8 @@ const cssVar = name => getComputedStyle(document.documentElement).getPropertyVal
 
 // ---------- bootstrap ----------
 async function boot() {
+  const state0 = await fetch('/api/admin/state').then(r => r.json()).catch(() => null);
+  if (state0 && !state0.authed) { showLogin(); return; }
   const data = await api('/api/bootstrap');
   state.categories = data.categories;
   state.months = [...new Set([data.currentMonth, ...data.months])];
@@ -454,4 +496,19 @@ async function refreshAll() {
 
 boot().catch(e => {
   document.body.insertAdjacentHTML('beforeend', `<div id="toast" class="error">Failed to load: ${escapeHtml(e.message)}</div>`);
+});
+
+// The Excel export is behind the same session, so it is fetched with the token and saved.
+$('#exportBtn').addEventListener('click', async (e) => {
+  e.preventDefault();
+  try {
+    const res = await fetch(`/api/export.xlsx?month=${state.month}`, { headers: { Authorization: 'Bearer ' + token() } });
+    if (!res.ok) throw new Error('Could not export.');
+    const blob = await res.blob();
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `spendwise-${state.month}.xlsx`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  } catch (err) { toast(err.message, true); }
 });

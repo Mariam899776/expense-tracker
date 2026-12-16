@@ -54,10 +54,10 @@ test('admin can list and delete transactions; wipe clears all', async () => {
   const { token } = await login.json();
   const auth = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
 
-  const boot = await (await fetch(`${base}/api/bootstrap`)).json();
+  const boot = await (await fetch(`${base}/api/bootstrap`, { headers: auth })).json();
   const cat = boot.categories.find(c => c.kind === 'expense');
   await fetch(`${base}/api/transactions`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    method: 'POST', headers: auth,
     body: JSON.stringify({ type: 'expense', amount: 10, category_id: cat.id, date: '2027-02-01', note: 'admin test' }),
   });
 
@@ -69,7 +69,7 @@ test('admin can list and delete transactions; wipe clears all', async () => {
   assert.strictEqual(del.status, 200);
 
   await fetch(`${base}/api/transactions`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    method: 'POST', headers: auth,
     body: JSON.stringify({ type: 'expense', amount: 5, category_id: cat.id, date: '2027-02-02' }),
   });
   const wipe = await fetch(`${base}/api/admin/wipe`, { method: 'POST', headers: auth });
@@ -95,4 +95,31 @@ test('admin page served', async () => {
   assert.strictEqual(res.status, 200);
   const html = await res.text();
   assert.ok(html.includes('SpendWise Admin'));
+});
+
+test('the JSON API refuses requests without a session', async () => {
+  for (const path of ['/api/bootstrap', '/api/summary', '/api/transactions', '/api/export.xlsx']) {
+    const res = await fetch(`${base}${path}`);
+    assert.strictEqual(res.status, 401, path);
+  }
+  const write = await fetch(`${base}/api/transactions`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ type: 'expense', amount: 1, category_id: 1, date: '2027-03-01' }),
+  });
+  assert.strictEqual(write.status, 401);
+});
+
+test('the first password needs this machine or the setup token', () => {
+  const admin = require('../src/admin');
+  delete process.env.ADMIN_SETUP_TOKEN;
+  // A local run works out of the box.
+  assert.strictEqual(admin.firstRunAllowed('127.0.0.1', ''), true);
+  assert.strictEqual(admin.firstRunAllowed('::1', ''), true);
+  // A visitor from anywhere else cannot claim the app.
+  assert.strictEqual(admin.firstRunAllowed('203.0.113.9', ''), false);
+  // With a token configured, the token is what counts, from any address.
+  process.env.ADMIN_SETUP_TOKEN = 'deploy-token';
+  assert.strictEqual(admin.firstRunAllowed('203.0.113.9', 'deploy-token'), true);
+  assert.strictEqual(admin.firstRunAllowed('203.0.113.9', 'wrong'), false);
+  delete process.env.ADMIN_SETUP_TOKEN;
 });

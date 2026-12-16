@@ -24,11 +24,31 @@ function hashPassword(password, salt) {
 
 function isSet() { return !!getSetting('admin_password_hash', ''); }
 
-function login(password) {
+// The first password may only be created from this machine, or with the deployment's
+// ADMIN_SETUP_TOKEN, so a fresh deployment cannot be claimed by its first visitor while a
+// local run still works out of the box.
+function firstRunAllowed(ip, setupToken) {
+  const expected = process.env.ADMIN_SETUP_TOKEN || '';
+  if (expected) {
+    const a = crypto.createHash('sha256').update(String(setupToken || '')).digest();
+    const b = crypto.createHash('sha256').update(expected).digest();
+    return crypto.timingSafeEqual(a, b);
+  }
+  return isLoopback(ip);
+}
+
+function isLoopback(ip) {
+  return ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+}
+
+function login(password, opts = {}) {
   if (!password || typeof password !== 'string' || password.length < 4 || password.length > 100) {
     return { error: 'Password must be 4-100 characters.' };
   }
   if (!isSet()) {
+    if (!firstRunAllowed(opts.ip, opts.setupToken)) {
+      return { status: 403, error: 'This deployment has no admin yet. Set ADMIN_SETUP_TOKEN and enter it, or create the password from this machine.' };
+    }
     const { salt, hash } = hashPassword(password);
     setSetting('admin_password_hash', hash);
     setSetting('admin_password_salt', salt);
@@ -81,4 +101,4 @@ function stats() {
 
 const STARTED_AT = new Date().toISOString();
 
-module.exports = { login, check, logout, stats, isSet, loginLimited };
+module.exports = { login, check, logout, stats, isSet, loginLimited, firstRunAllowed };
