@@ -17,7 +17,7 @@ A full-stack expense tracker: record income and spending, watch monthly budgets,
 - **Multi-currency display** — EGP, USD, EUR, SAR.
 - **Dark mode** — follows system preference, toggle persisted in `localStorage`.
 - **Demo mode** — ships with 6 months of realistic sample data and a one-click "reset demo data".
-- **Private by default** — the JSON API needs the same session as the admin page, so nobody can read or change the data without signing in. On a fresh database the first password can only be created from this machine, or with the `ADMIN_SETUP_TOKEN` environment variable, so a deployment cannot be claimed by its first visitor.
+- **Private by default** — the JSON API needs the same session as the admin page, so nobody can read or change the data without signing in. On a fresh database the first password can only be created from this machine, or with the `ADMIN_SETUP_TOKEN` environment variable, so a deployment cannot be claimed by its first visitor from the internet.
 - **Admin page** — at `/admin.html`: password setup (stored PBKDF2-SHA256 hashed with 120k iterations), session tokens, login rate limiting (10 attempts / 5 min / IP), all-time stats, latest transactions across all months, per-row delete, demo reset, and a double-confirmed wipe.
 
 ## Why zero dependencies?

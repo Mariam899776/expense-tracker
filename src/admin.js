@@ -28,13 +28,14 @@ function isSet() { return !!getSetting('admin_password_hash', ''); }
 // ADMIN_SETUP_TOKEN, so a fresh deployment cannot be claimed by its first visitor while a
 // local run still works out of the box.
 function firstRunAllowed(ip, setupToken) {
+  // From this machine: yes, so a fresh clone works out of the box. From anywhere else: only
+  // with the deployment's ADMIN_SETUP_TOKEN.
+  if (isLoopback(ip)) return true;
   const expected = process.env.ADMIN_SETUP_TOKEN || '';
-  if (expected) {
-    const a = crypto.createHash('sha256').update(String(setupToken || '')).digest();
-    const b = crypto.createHash('sha256').update(expected).digest();
-    return crypto.timingSafeEqual(a, b);
-  }
-  return isLoopback(ip);
+  if (!expected) return false;
+  const a = crypto.createHash('sha256').update(String(setupToken || '')).digest();
+  const b = crypto.createHash('sha256').update(expected).digest();
+  return crypto.timingSafeEqual(a, b);
 }
 
 function isLoopback(ip) {
