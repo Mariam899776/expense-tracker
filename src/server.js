@@ -430,4 +430,9 @@ if (require.main === module) {
   http.createServer(handler).listen(PORT, () => console.log(`SpendWise listening on :${PORT}`));
 }
 
-module.exports = { handler, exportWorkbook, monthSummary };
+// The module export is the request handler itself, so a host that treats this file as the
+// entry point finds a function. The named pieces hang off it for the tests.
+module.exports = handler;
+module.exports.handler = handler;
+module.exports.exportWorkbook = exportWorkbook;
+module.exports.monthSummary = monthSummary;
