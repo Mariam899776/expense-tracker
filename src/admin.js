@@ -109,4 +109,24 @@ async function stats() {
 
 const STARTED_AT = new Date().toISOString();
 
-module.exports = { login, check, logout, stats, isSet, loginLimited, firstRunAllowed };
+// Change the admin password from the dashboard: the current password has to match, so a
+// borrowed session alone cannot lock the owner out of their own admin.
+function changePassword(current, next) {
+  if (!isSet()) return { status: 400, error: 'No admin password is set yet.' };
+  if (typeof current !== 'string' || !current) return { status: 400, error: 'Enter the current password.' };
+  if (typeof next !== 'string' || next.length < 4 || next.length > 100) {
+    return { status: 400, error: 'The new password must be 4-100 characters.' };
+  }
+  const salt = getSetting('admin_password_salt', '');
+  const expected = getSetting('admin_password_hash', '');
+  const { hash } = hashPassword(current, salt);
+  const a = Buffer.from(hash, 'hex'), b = Buffer.from(expected, 'hex');
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return { status: 401, error: 'Wrong password.' };
+  const fresh = hashPassword(next);
+  setSetting('admin_password_salt', fresh.salt);
+  setSetting('admin_password_hash', fresh.hash);
+  sessions.clear();
+  return { ok: true };
+}
+
+module.exports = { login, check, logout, stats, isSet, loginLimited, firstRunAllowed, changePassword };

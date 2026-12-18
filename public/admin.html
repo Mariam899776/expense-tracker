@@ -53,6 +53,17 @@
       </table>
     </div>
 
+    <div class="card">
+      <h2>Change password</h2>
+      <p class="muted">Signs out every other session when it succeeds.</p>
+      <form id="pwForm" style="display:flex; gap:10px; margin-top:10px; flex-wrap:wrap; align-items:center">
+        <input id="curPw" type="password" placeholder="Current password" autocomplete="current-password" required>
+        <input id="newPw" type="password" placeholder="New password" autocomplete="new-password" required minlength="4" maxlength="100">
+        <button class="btn primary" type="submit">Update password</button>
+        <span class="muted" id="pwMsg"></span>
+      </form>
+    </div>
+
     <div class="card danger-zone">
       <h2>Danger zone</h2>
       <p class="muted">These actions cannot be undone.</p>
@@ -136,6 +147,21 @@ $('#logoutBtn').addEventListener('click', async () => {
   token = '';
   localStorage.removeItem('sw-admin-token');
   showLogin();
+});
+
+$('#pwForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const msg = $('#pwMsg');
+  msg.style.color = '';
+  msg.textContent = '';
+  try {
+    await api('/api/admin/change-password', { method: 'POST', body: { current_password: $('#curPw').value, new_password: $('#newPw').value } });
+    $('#curPw').value = ''; $('#newPw').value = '';
+    token = '';
+    localStorage.removeItem('sw-admin-token');
+    showLogin();
+    $('#loginHint').textContent = 'Password updated. Sign in with the new one.';
+  } catch (err) { msg.style.color = 'var(--expense)'; msg.textContent = err.message; }
 });
 
 $('#resetDemoBtn').addEventListener('click', async () => {

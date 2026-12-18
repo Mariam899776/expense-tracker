@@ -334,6 +334,15 @@ async function handleApi(req, res, url, ip) {
     return send(res, 200, { ok: true });
   }
 
+  // POST /api/admin/change-password {current_password, new_password}
+  if (p === '/api/admin/change-password' && method === 'POST') {
+    if (!admin.check(req)) return send(res, 401, { error: 'unauthorized' });
+    const body = await readBody(req);
+    const r = admin.changePassword(String(body.current_password || ''), String(body.new_password || ''));
+    if (r.error) return send(res, r.status || 400, { error: r.error });
+    return send(res, 200, { ok: true });
+  }
+
   // GET /api/admin/stats
   if (p === '/api/admin/stats' && method === 'GET') {
     if (!(await admin.check(req))) return send(res, 401, { error: 'unauthorized' });
