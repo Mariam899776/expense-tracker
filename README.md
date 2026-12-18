@@ -2,7 +2,7 @@
 
 A full-stack expense tracker: record income and spending, watch monthly budgets, see where the money goes on live charts, and export everything to a real Excel workbook.
 
-**Live demo:** _deployed on Railway — see the link in the repo's About section._
+**Running it:** `npm start`, then open http://localhost:3000. It keeps its data in a local SQLite file, so it needs a host with a disk rather than a serverless one.
 **Stack:** Node.js (built-in HTTP server + built-in SQLite) · Vanilla JS frontend · Hand-drawn Canvas charts · Zero npm dependencies.
 
 ---
