@@ -2,8 +2,9 @@
 
 A full-stack expense tracker: record income and spending, watch monthly budgets, see where the money goes on live charts, and export everything to a real Excel workbook.
 
-**Running it:** `npm start`, then open http://localhost:3000. It keeps its data in a local SQLite file, so it needs a host with a disk rather than a serverless one.
-**Stack:** Node.js (built-in HTTP server + built-in SQLite) · Vanilla JS frontend · Hand-drawn Canvas charts · Zero npm dependencies.
+**Live:** https://expense-tracker-eight-liart-71.vercel.app
+**Running it locally:** set `DATABASE_URL` to any Postgres database, then `npm start` and open http://localhost:3000.
+**Stack:** Node.js HTTP server · Postgres (Neon, free tier) · Vanilla JS frontend · Hand-drawn Canvas charts · Excel export written by hand
 
 ---
 
@@ -26,7 +27,7 @@ Everything below is implemented from scratch on purpose — each one is a design
 
 | Piece | Implementation |
 | --- | --- |
-| Database | `node:sqlite` (`DatabaseSync`) with WAL mode, foreign keys, indexes |
+| Database | Postgres, with the schema and the demo data created on first request |
 | `.xlsx` export | Hand-rolled OOXML writer: ZIP container (stored entries + CRC-32), inline strings, styled header row, money number format |
 | Charts | Hand-drawn on `<canvas>`: donut, grouped bars, cumulative area — no chart library |
 | HTTP server | `node:http` with routing, JSON body parsing, gzip compression, static file caching |
@@ -38,7 +39,7 @@ Everything below is implemented from scratch on purpose — each one is a design
 ```
 src/
   server.js   HTTP server, JSON API, rate limiting, static hosting
-  db.js       SQLite schema, default categories, demo seeding
+  db.js       Postgres schema, default categories, demo seeding
   xlsx.js     dependency-free .xlsx writer (ZIP + CRC32 + OOXML)
 public/
   index.html  single-page UI (Dashboard / Transactions / Budgets)
@@ -51,11 +52,11 @@ test/
 
 ## Run it
 
-Requires Node.js **22.5+** (for built-in `node:sqlite`). No `npm install` needed — there are no dependencies.
+Requires Node.js **20+** and a Postgres database. `npm install` pulls one dependency, the Postgres driver.
 
 ```bash
 npm start          # serves on http://localhost:3000
-npm test           # runs the full test suite
+npm test           # full suite; set TEST_DATABASE_URL to a throwaway Postgres database
 ```
 
 Environment variables:
@@ -63,7 +64,7 @@ Environment variables:
 | Var | Default | Purpose |
 | --- | --- | --- |
 | `PORT` | `3000` | HTTP port |
-| `DB_PATH` | `data/spendwise.db` | SQLite file location |
+| `DATABASE_URL` | — | Postgres connection string (required) |
 | `SEED_DEMO` | `1` | Set to `0` to start with an empty database |
 
 ## API
