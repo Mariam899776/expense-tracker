@@ -5,18 +5,29 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-process.env.DB_PATH = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'spendwise-admin-test-')), 'test.db');
+if (!process.env.TEST_DATABASE_URL) {
+  console.log('Skipping: set TEST_DATABASE_URL to a throwaway Postgres database to run these tests.');
+  process.exit(0);
+}
+process.env.DATABASE_URL = process.env.TEST_DATABASE_URL;
 process.env.SEED_DEMO = '0';
-process.env.PORT = '0';
 
-const { server } = require('../src/server');
+const http = require('node:http');
+const { handler } = require('../src/server');
+const { resetDatabase, closePool } = require('./db');
 
 let base;
+let server;
 test.before(async () => {
-  await new Promise(resolve => server.on('listening', resolve));
+  await resetDatabase();
+  server = http.createServer(handler);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   base = `http://127.0.0.1:${server.address().port}`;
 });
-test.after(() => server.close());
+test.after(async () => {
+  await new Promise(resolve => server.close(resolve));
+  await closePool();
+});
 
 test('admin state starts unset; stats require auth', async () => {
   const state = await (await fetch(`${base}/api/admin/state`)).json();
@@ -109,17 +120,17 @@ test('the JSON API refuses requests without a session', async () => {
   assert.strictEqual(write.status, 401);
 });
 
-test('the first password needs this machine or the setup token', () => {
+test('the first password needs this machine or the setup token', async () => {
   const admin = require('../src/admin');
   delete process.env.ADMIN_SETUP_TOKEN;
   // A local run works out of the box.
-  assert.strictEqual(admin.firstRunAllowed('127.0.0.1', ''), true);
-  assert.strictEqual(admin.firstRunAllowed('::1', ''), true);
+  assert.strictEqual(await admin.firstRunAllowed('127.0.0.1', ''), true);
+  assert.strictEqual(await admin.firstRunAllowed('::1', ''), true);
   // A visitor from anywhere else cannot claim the app.
-  assert.strictEqual(admin.firstRunAllowed('203.0.113.9', ''), false);
+  assert.strictEqual(await admin.firstRunAllowed('203.0.113.9', ''), false);
   // With a token configured, the token is what counts, from any address.
   process.env.ADMIN_SETUP_TOKEN = 'deploy-token';
-  assert.strictEqual(admin.firstRunAllowed('203.0.113.9', 'deploy-token'), true);
-  assert.strictEqual(admin.firstRunAllowed('203.0.113.9', 'wrong'), false);
+  assert.strictEqual(await admin.firstRunAllowed('203.0.113.9', 'deploy-token'), true);
+  assert.strictEqual(await admin.firstRunAllowed('203.0.113.9', 'wrong'), false);
   delete process.env.ADMIN_SETUP_TOKEN;
 });

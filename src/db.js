@@ -1,50 +1,66 @@
-// Database layer: built-in SQLite (node:sqlite), no external dependencies.
-const { DatabaseSync } = require('node:sqlite');
-const fs = require('node:fs');
-const path = require('node:path');
+// Database layer: Postgres. The deployed app runs on a free Neon database; any Postgres
+// works locally, and DATABASE_URL is the only thing that changes between the two.
+'use strict';
+const { Pool, types } = require('pg');
 
-const DB_PATH = process.env.DB_PATH || path.join(__dirname, '..', 'data', 'spendwise.db');
-fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
+// COUNT(*) and SUM() come back as bigint/numeric, which node-postgres hands over as strings.
+// This app does arithmetic on those numbers, so read them as numbers.
+types.setTypeParser(20, (v) => Number(v)); // int8
+types.setTypeParser(1700, (v) => Number(v)); // numeric
 
-const db = new DatabaseSync(DB_PATH);
-db.exec(`
-PRAGMA journal_mode = WAL;
-PRAGMA foreign_keys = ON;
+const connectionString = process.env.DATABASE_URL || process.env.POSTGRES_URL || '';
+if (!connectionString) {
+  throw new Error('DATABASE_URL is not set. Point it at a Postgres database, for example the one Neon gives you.');
+}
 
-CREATE TABLE IF NOT EXISTS categories (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  name TEXT NOT NULL,
-  kind TEXT NOT NULL CHECK (kind IN ('expense','income')),
-  color TEXT NOT NULL DEFAULT '#0ea5e9',
-  icon TEXT NOT NULL DEFAULT 'tag',
-  UNIQUE(name, kind)
-);
+const needsSsl = /neon\.tech|sslmode=require|render\.com|supabase/.test(connectionString);
+const pool = new Pool({
+  connectionString,
+  max: Number(process.env.PGPOOL_MAX || 5),
+  idleTimeoutMillis: 10_000,
+  ssl: needsSsl ? { rejectUnauthorized: false } : undefined,
+});
 
-CREATE TABLE IF NOT EXISTS transactions (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  type TEXT NOT NULL CHECK (type IN ('expense','income')),
-  amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
-  category_id INTEGER NOT NULL REFERENCES categories(id),
-  date TEXT NOT NULL,              -- ISO yyyy-mm-dd
-  note TEXT NOT NULL DEFAULT '',
-  method TEXT NOT NULL DEFAULT 'cash' CHECK (method IN ('cash','card','wallet','bank')),
-  created_at TEXT NOT NULL DEFAULT (datetime('now'))
-);
-CREATE INDEX IF NOT EXISTS idx_tx_date ON transactions(date);
-CREATE INDEX IF NOT EXISTS idx_tx_cat ON transactions(category_id);
+// The queries below were written with ? placeholders. Postgres wants $1, $2, ..., so they are
+// numbered here in one place rather than rewriting every query. Quoted strings are skipped so a
+// literal question mark inside SQL text stays put.
+function toPg(sql) {
+  let out = '';
+  let n = 0;
+  let inString = false;
+  for (let i = 0; i < sql.length; i++) {
+    const ch = sql[i];
+    if (ch === "'") { inString = !inString; out += ch; continue; }
+    if (ch === '?' && !inString) { n += 1; out += '$' + n; continue; }
+    out += ch;
+  }
+  return out;
+}
 
-CREATE TABLE IF NOT EXISTS budgets (
-  month TEXT NOT NULL,             -- yyyy-mm
-  category_id INTEGER NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
-  amount_cents INTEGER NOT NULL CHECK (amount_cents >= 0),
-  PRIMARY KEY (month, category_id)
-);
-
-CREATE TABLE IF NOT EXISTS settings (
-  key TEXT PRIMARY KEY,
-  value TEXT NOT NULL
-);
-`);
+const db = {
+  prepare(sql) {
+    const text = toPg(sql);
+    return {
+      async get(...args) {
+        const r = await pool.query(text, args);
+        return r.rows[0];
+      },
+      async all(...args) {
+        const r = await pool.query(text, args);
+        return r.rows;
+      },
+      async run(...args) {
+        const r = await pool.query(text, args);
+        return { changes: r.rowCount, lastInsertRowid: r.rows[0] ? r.rows[0].id : undefined };
+      },
+    };
+  },
+  // Multi-statement SQL, used by the reset and wipe routes.
+  async exec(sql) {
+    await pool.query(sql);
+  },
+  pool,
+};
 
 const DEFAULT_CATEGORIES = [
   // expenses
@@ -64,24 +80,65 @@ const DEFAULT_CATEGORIES = [
   ['Other Income', 'income', '#a3e635', 'tag'],
 ];
 
-function seedCategories() {
-  const count = db.prepare('SELECT COUNT(*) AS n FROM categories').get().n;
-  if (count > 0) return;
-  const ins = db.prepare('INSERT INTO categories (name, kind, color, icon) VALUES (?,?,?,?)');
-  for (const c of DEFAULT_CATEGORIES) ins.run(...c);
-}
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS categories (
+  id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('expense','income')),
+  color TEXT NOT NULL DEFAULT '#0ea5e9',
+  icon TEXT NOT NULL DEFAULT 'tag',
+  UNIQUE(name, kind)
+);
+
+CREATE TABLE IF NOT EXISTS transactions (
+  id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  type TEXT NOT NULL CHECK (type IN ('expense','income')),
+  amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
+  category_id INTEGER NOT NULL REFERENCES categories(id),
+  date TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  method TEXT NOT NULL DEFAULT 'cash' CHECK (method IN ('cash','wallet','bank','card')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_tx_date ON transactions(date);
+CREATE INDEX IF NOT EXISTS idx_tx_cat ON transactions(category_id);
+
+CREATE TABLE IF NOT EXISTS budgets (
+  month TEXT NOT NULL,
+  category_id INTEGER NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
+  amount_cents INTEGER NOT NULL CHECK (amount_cents >= 0),
+  PRIMARY KEY (month, category_id)
+);
+
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+-- Sessions live in the database, not in the process, because the deployed app runs as
+-- short-lived functions: an in-memory session would be forgotten between requests.
+CREATE TABLE IF NOT EXISTS sessions (
+  token TEXT PRIMARY KEY,
+  expires_at BIGINT NOT NULL
+);
+`;
 
 function monthKey(d) { return d.slice(0, 7); }
 
+async function seedCategories() {
+  const row = await db.prepare('SELECT COUNT(*) AS n FROM categories').get();
+  if (row.n > 0) return;
+  for (const c of DEFAULT_CATEGORIES) {
+    await db.prepare('INSERT INTO categories (name, kind, color, icon) VALUES (?,?,?,?)').run(...c);
+  }
+}
+
 // Deterministic-ish demo data so a fresh deploy looks alive.
-function seedDemoData() {
-  const count = db.prepare('SELECT COUNT(*) AS n FROM transactions').get().n;
-  if (count > 0) return;
-  const cats = db.prepare('SELECT id, name, kind FROM categories').all();
+async function seedDemoData() {
+  const row = await db.prepare('SELECT COUNT(*) AS n FROM transactions').get();
+  if (row.n > 0) return;
+  const cats = await db.prepare('SELECT id, name, kind FROM categories').all();
   const byName = Object.fromEntries(cats.map(c => [c.name, c.id]));
-  const ins = db.prepare(
-    'INSERT INTO transactions (type, amount_cents, category_id, date, note, method) VALUES (?,?,?,?,?,?)'
-  );
   const now = new Date();
   const pad = n => String(n).padStart(2, '0');
   const rand = mulberry32(20261203);
@@ -99,27 +156,41 @@ function seedDemoData() {
     ['Education', [10000, 80000], ['Online course', 'Technical books'], ['card']],
   ];
 
-  for (let m = 5; m >= 0; m--) {
-    const d = new Date(now.getFullYear(), now.getMonth() - m, 1);
-    const y = d.getFullYear(), mo = d.getMonth();
-    const daysInMonth = new Date(y, mo + 1, 0).getDate();
-    const maxDay = m === 0 ? now.getDate() : daysInMonth;
+  // One transaction for the whole seed, so a half-filled demo month is never visible.
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const ins = 'INSERT INTO transactions (type, amount_cents, category_id, date, note, method) VALUES ($1,$2,$3,$4,$5,$6)';
+    const add = (...args) => client.query(ins, args);
 
-    // salary on the 1st
-    ins.run('income', 2850000, byName['Salary'], `${y}-${pad(mo + 1)}-01`, 'Monthly salary', 'bank');
-    if (rand() > 0.5) ins.run('income', Math.round((30000 + rand() * 90000) / 50) * 50, byName['Freelance'], `${y}-${pad(mo + 1)}-${pad(Math.min(maxDay, 3 + Math.floor(rand() * 20)))}`, 'Freelance project', 'bank');
+    for (let m = 5; m >= 0; m--) {
+      const d = new Date(now.getFullYear(), now.getMonth() - m, 1);
+      const y = d.getFullYear(), mo = d.getMonth();
+      const daysInMonth = new Date(y, mo + 1, 0).getDate();
+      const maxDay = m === 0 ? now.getDate() : daysInMonth;
 
-    ins.run('expense', 650000, byName['Rent & Housing'], `${y}-${pad(mo + 1)}-02`, 'Monthly rent', 'bank');
+      // salary on the 1st
+      await add('income', 2850000, byName['Salary'], `${y}-${pad(mo + 1)}-01`, 'Monthly salary', 'bank');
+      if (rand() > 0.5) await add('income', Math.round((30000 + rand() * 90000) / 50) * 50, byName['Freelance'], `${y}-${pad(mo + 1)}-${pad(Math.min(maxDay, 3 + Math.floor(rand() * 20)))}`, 'Freelance project', 'bank');
 
-    for (const [cat, [lo, hi], notes, methods] of expenseSeeds) {
-      if (cat === 'Rent & Housing') continue;
-      const n = 2 + Math.floor(rand() * 5);
-      for (let i = 0; i < n; i++) {
-        const day = 1 + Math.floor(rand() * maxDay);
-        const amt = Math.round((lo + rand() * (hi - lo)) / 50) * 50;
-        ins.run('expense', amt, byName[cat], `${y}-${pad(mo + 1)}-${pad(day)}`, pick(notes), pick(methods));
+      await add('expense', 650000, byName['Rent & Housing'], `${y}-${pad(mo + 1)}-02`, 'Monthly rent', 'bank');
+
+      for (const [cat, [lo, hi], notes, methods] of expenseSeeds) {
+        if (cat === 'Rent & Housing') continue;
+        const n = 2 + Math.floor(rand() * 5);
+        for (let i = 0; i < n; i++) {
+          const day = 1 + Math.floor(rand() * maxDay);
+          const amt = Math.round((lo + rand() * (hi - lo)) / 50) * 50;
+          await add('expense', amt, byName[cat], `${y}-${pad(mo + 1)}-${pad(day)}`, pick(notes), pick(methods));
+        }
       }
     }
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
   }
 }
 
@@ -133,15 +204,30 @@ function mulberry32(a) {
   };
 }
 
-function getSetting(key, fallback) {
-  const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
+async function getSetting(key, fallback) {
+  const row = await db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
   return row ? row.value : fallback;
 }
-function setSetting(key, value) {
-  db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, value);
+
+async function setSetting(key, value) {
+  await db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, value);
 }
 
-seedCategories();
-if (process.env.SEED_DEMO !== '0') seedDemoData();
+// The schema and the demo data are set up once per cold start, and every request waits on this
+// same promise, so the first request after a deploy is the only one that pays for it.
+let readyPromise = null;
+function ready() {
+  if (!readyPromise) {
+    readyPromise = (async () => {
+      await db.exec(SCHEMA);
+      await seedCategories();
+      if (process.env.SEED_DEMO !== '0') await seedDemoData();
+    })().catch((err) => {
+      readyPromise = null; // let the next request try again
+      throw err;
+    });
+  }
+  return readyPromise;
+}
 
-module.exports = { db, monthKey, getSetting, setSetting, seedCategories, seedDemoData };
+module.exports = { db, pool, ready, monthKey, getSetting, setSetting, seedCategories, seedDemoData };

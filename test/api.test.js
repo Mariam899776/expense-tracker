@@ -5,21 +5,32 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-process.env.DB_PATH = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'spendwise-test-')), 'test.db');
+if (!process.env.TEST_DATABASE_URL) {
+  console.log('Skipping: set TEST_DATABASE_URL to a throwaway Postgres database to run these tests.');
+  process.exit(0);
+}
+process.env.DATABASE_URL = process.env.TEST_DATABASE_URL;
 process.env.SEED_DEMO = '0';
-process.env.PORT = '0'; // random port
 
-const { server } = require('../src/server');
+const http = require('node:http');
+const { handler } = require('../src/server');
+const { resetDatabase, closePool } = require('./db');
 const { signIn, withAuth } = require('./auth');
 
 let base;
 let apiFetch;
+let server;
 test.before(async () => {
-  await new Promise(resolve => server.on('listening', resolve));
+  await resetDatabase();
+  server = http.createServer(handler);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   base = `http://127.0.0.1:${server.address().port}`;
   apiFetch = withAuth(await signIn(base));
 });
-test.after(() => server.close());
+test.after(async () => {
+  await new Promise(resolve => server.close(resolve));
+  await closePool();
+});
 
 test('bootstrap returns categories and current month', async () => {
   const res = await apiFetch(`${base}/api/bootstrap`);

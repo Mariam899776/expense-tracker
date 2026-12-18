@@ -4,7 +4,6 @@ const crypto = require('node:crypto');
 const { db, getSetting, setSetting } = require('./db');
 
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
-const sessions = new Map(); // token -> expiresAt
 
 // stricter limiter for login attempts: ip -> {count, reset}
 const loginBuckets = new Map();
@@ -22,12 +21,12 @@ function hashPassword(password, salt) {
   return { salt, hash };
 }
 
-function isSet() { return !!getSetting('admin_password_hash', ''); }
+async function isSet() { return !!(await getSetting('admin_password_hash', '')); }
 
 // The first password may only be created from this machine, or with the deployment's
 // ADMIN_SETUP_TOKEN, so a fresh deployment cannot be claimed by its first visitor while a
 // local run still works out of the box.
-function firstRunAllowed(ip, setupToken) {
+async function firstRunAllowed(ip, setupToken) {
   // From this machine: yes, so a fresh clone works out of the box. From anywhere else: only
   // with the deployment's ADMIN_SETUP_TOKEN.
   if (isLoopback(ip)) return true;
@@ -42,52 +41,60 @@ function isLoopback(ip) {
   return ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
 }
 
-function login(password, opts = {}) {
+async function login(password, opts = {}) {
   if (!password || typeof password !== 'string' || password.length < 4 || password.length > 100) {
     return { error: 'Password must be 4-100 characters.' };
   }
-  if (!isSet()) {
-    if (!firstRunAllowed(opts.ip, opts.setupToken)) {
+  if (!(await isSet())) {
+    if (!(await firstRunAllowed(opts.ip, opts.setupToken))) {
       return { status: 403, error: 'This deployment has no admin yet. Set ADMIN_SETUP_TOKEN and enter it, or create the password from this machine.' };
     }
     const { salt, hash } = hashPassword(password);
-    setSetting('admin_password_hash', hash);
-    setSetting('admin_password_salt', salt);
+    await setSetting('admin_password_hash', hash);
+    await setSetting('admin_password_salt', salt);
   }
-  const salt = getSetting('admin_password_salt', '');
-  const expected = getSetting('admin_password_hash', '');
+  const salt = await getSetting('admin_password_salt', '');
+  const expected = await getSetting('admin_password_hash', '');
   const { hash } = hashPassword(password, salt);
   const ok = crypto.timingSafeEqual(Buffer.from(hash, 'hex'), Buffer.from(expected, 'hex'));
   if (!ok) return { error: 'Wrong password.' };
   const token = crypto.randomBytes(24).toString('hex');
-  sessions.set(token, Date.now() + SESSION_TTL_MS);
+  const expiresAt = Date.now() + SESSION_TTL_MS;
+  await db.prepare('INSERT INTO sessions (token, expires_at) VALUES (?, ?)').run(token, expiresAt);
+  // Expired sessions are of no use to anyone; clear them out on each sign-in.
+  await db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(Date.now());
   return { token, firstRun: false };
 }
 
-function check(req) {
+async function check(req) {
   const h = req.headers['authorization'] || '';
   const token = h.startsWith('Bearer ') ? h.slice(7) : null;
-  const exp = token && sessions.get(token);
-  if (!exp) return false;
-  if (Date.now() > exp) { sessions.delete(token); return false; }
+  if (!token) return false;
+  const row = await db.prepare('SELECT expires_at FROM sessions WHERE token = ?').get(token);
+  if (!row) return false;
+  if (Date.now() > Number(row.expires_at)) {
+    await db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
+    return false;
+  }
   return true;
 }
 
-function logout(req) {
+async function logout(req) {
   const h = req.headers['authorization'] || '';
-  if (h.startsWith('Bearer ')) sessions.delete(h.slice(7));
+  if (h.startsWith('Bearer ')) await db.prepare('DELETE FROM sessions WHERE token = ?').run(h.slice(7));
 }
 
-function stats() {
-  const tx = db.prepare(`SELECT COUNT(*) AS n,
+async function stats() {
+  const tx = await db.prepare(`SELECT COUNT(*) AS n,
     COALESCE(SUM(CASE WHEN type='income' THEN amount_cents END),0) AS inc,
     COALESCE(SUM(CASE WHEN type='expense' THEN amount_cents END),0) AS exp,
     MIN(date) AS first_date, MAX(date) AS last_date FROM transactions`).get();
-  const cats = db.prepare('SELECT COUNT(*) AS n FROM categories').get().n;
-  const budgets = db.prepare('SELECT COUNT(*) AS n FROM budgets').get().n;
-  const topCats = db.prepare(`SELECT c.name, c.color, SUM(t.amount_cents) AS total
+  const cats = (await db.prepare('SELECT COUNT(*) AS n FROM categories').get()).n;
+  const budgets = (await db.prepare('SELECT COUNT(*) AS n FROM budgets').get()).n;
+  const topCats = await db.prepare(`SELECT c.name, c.color, SUM(t.amount_cents) AS total
     FROM transactions t JOIN categories c ON c.id=t.category_id
-    WHERE t.type='expense' GROUP BY c.id ORDER BY total DESC LIMIT 5`).all();
+    WHERE t.type='expense' GROUP BY c.id, c.name, c.color ORDER BY total DESC LIMIT 5`).all();
+  const active = (await db.prepare('SELECT COUNT(*) AS n FROM sessions WHERE expires_at > ?').get(Date.now())).n;
   return {
     transactions: tx.n,
     income_cents: tx.inc,
@@ -95,7 +102,7 @@ function stats() {
     first_date: tx.first_date, last_date: tx.last_date,
     categories: cats, budgets,
     top_categories: topCats,
-    active_sessions: sessions.size,
+    active_sessions: active,
     started_at: STARTED_AT,
   };
 }
